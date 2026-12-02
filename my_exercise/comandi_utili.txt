@@ -1,0 +1,28 @@
+COMANDI UTILI
+(tutti da lanciare dalla root del progetto: /Users/alessiotollin/Developer/ROM_pyCaRM)
+
+
+1) Lanciare uno script e salvare tutto l'output in un file
+
+   .venv/bin/python .scratch/mpc/notes/my_exercise/my_opti_openloop.py > output.txt 2>&1
+
+   - .venv/bin/python   il Python del progetto (3.14, con CasADi e NumPy installati).
+                        Va messo davanti: la shell esegue la prima parola come programma,
+                        e un file .py da solo non e' eseguibile ("permission denied").
+   - > output.txt       manda l'output normale (stdout) nel file invece che sullo schermo.
+   - 2>&1               ci manda anche gli errori (stderr), compreso il traceback.
+
+   Serve quando l'output e' piu' lungo dello scrollback del terminale
+   (es. il debug di opti.debug.show_infeasibilities()): si apre output.txt
+   nell'editor e si cerca "Violated".
+
+
+2) Attivare il venv del progetto
+
+   source .venv/bin/activate
+
+   Dopo l'attivazione "python" e "python3.14" puntano al .venv invece che a
+   Homebrew, quindi basta scrivere:  python percorso/del/file.py
+   Senza attivarlo, python3.14 e' quello di Homebrew, che non ha CasADi
+   ("No module named 'casadi'").
+   Per uscire dal venv:  deactivate
