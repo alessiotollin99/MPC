@@ -1,0 +1,187 @@
+import casadi as cd
+import numpy as np
+
+from typing import Sequence
+
+"""
+In this file we have the plant that simulates our reality and the controller model that try to predict the accurately the state. Hence, at each timestep the controller read the exact state of the plant to start the optimization from that one. However, in the reality, this is impossible. Indeed, a state estimator is necessary to couple the real measurments (affected by noise) with another model (inside the state estimator) to polish this noise and to agree with the real state of the plant. Here, we don't have measurments to thei are replaced by our numpy plant.
+"""
+dt = 900 # s
+Ci = 2e6 # J/K
+Cw = 3e7 # J/K
+Hiw = 400 # W/K
+Hio = 50 # W/K
+Hwo = 100 # W/K
+sigmaw1 = 0.05 # K
+sigmaw2 = 0.01 # K
+sigmav = 0.2 # K
+
+days = 7
+n_steps = round(3600/dt*24*days)
+time_series = np.arange(0, 3600*24*days, dt)
+time_cal = time_series / 3600 % 24
+Power = np.zeros(len(time_series), dtype=np.float64)
+mask = (time_cal >= 6) & (time_cal < 22)
+Power[mask] = 3000
+Text_arr = 5 + 5 *np.sin(2*np.pi*(time_cal-9)/24)
+
+def to_next_step_numpy(xk: Sequence, P: float, Text: float, rng: np.random.Generator | None = None):
+    w1, w2 = 0, 0
+    if rng is not None:
+        w1, w2 = rng.normal(0, [sigmaw1, sigmaw2])
+
+    Tindoor_next = xk[0] + dt/Ci * (P + Hiw*(xk[1]-xk[0]) + Hio*(Text-xk[0])) + w1
+    Twall_next = xk[1] + dt/Cw*(Hiw*(xk[0]-xk[1])+Hwo*(Text-xk[1]))+ w2
+
+    return Tindoor_next, Twall_next
+
+def simulate():
+    rng = np.random.default_rng(42)
+
+    x0 = np.array([18.0, 16.0])
+    x_state = np.zeros((2, n_steps+1), dtype=np.float64)
+    x_state[:, 0] = x0
+    y = np.zeros(n_steps+1, dtype= np.float64)
+    y[0] = x_state[0, 0] + rng.normal(0, sigmav)
+
+    for i in range(n_steps):
+        x_old = x_state[:, i]
+        x_state[0, i+1], x_state[1, i+1] = to_next_step_numpy(x_old, Power[i], Text_arr[i], rng)
+
+        v = rng.normal(0, sigmav)
+        y[i+1] = x_state[0, i+1] + v
+
+    return x_state, y
+
+def naive_est():
+    x0 = np.array([18.0, 10.0])
+    x_est = np.zeros((2, n_steps+1), dtype=np.float64)
+    x_est[:, 0] = x0
+
+    for i in range(n_steps):
+        x_old = x_est[:, i]
+        x_est[0, i+1], x_est[1, i+1] = to_next_step_numpy(x_old, Power[i], Text_arr[i])
+
+    return x_est
+
+def check_alg():
+    A = np.array([[1-dt/Ci*(Hio+Hiw), dt/Ci*Hiw],[dt/Cw*Hiw, 1-dt/Cw*(Hiw+Hwo)]])
+    B = np.array([[dt/Ci, dt/Ci*Hio],[0, dt/Cw*Hwo]])
+    C = np.array([1, 0])
+
+    O = np.vstack([C, C@A])
+    rk = np.linalg.matrix_rank(O)
+
+    eigval, eigvec = np.linalg.eig(A)
+    eigval = np.real_if_close(eigval)
+    eigvec = np.real_if_close(eigvec)
+
+    for i, (l, v) in enumerate(zip(eigval, eigvec.T), 1):
+        print(f"λ{i} = {l:.4f}, vec = {v}, tau = {-dt/np.log(l)/3600: .1f}")
+
+    print(f"O is observable: rk= {rk:.0f}")
+
+    return A, B, C
+
+def luenberger(P:Sequence, To: Sequence, A: np.ndarray, B:np.ndarray, C: np.ndarray, y: np.ndarray, L:np.ndarray, n=n_steps):
+
+    x_obs = np.zeros((2, n_steps+1), dtype=np.float64)
+    x0 = np.array([18.0, 10.0])
+    x_obs[:,0] = x0
+    for t in range(n_steps):
+        u = np.array([P[t], To[t]])
+        x_obs[:, t+1] = A @ x_obs[:,t] + B @ u + L * (y[t]-C @ x_obs[:, t])
+
+    return x_obs
+
+def to_next_step_casadi(rng: np.random.Generator | None = None):
+    x = cd.SX.sym("x", 2)
+    P = cd.SX.sym("P", 1)
+    T = cd.SX.sym("T", 1)
+
+    w1, w2 = rng.random(2) # aggiunhere dopo
+    v=rng.random(1)[0]
+
+    Tindoor_next = x[0] + dt/Ci * (P + Hiw*(x[1]-x[0]) + Hio*(T-x[0])) + w1
+    Twall_next = x[1] + dt/Cw*(Hiw*(x[0]-x[1])+Hwo*(T-x[1]))+ w2
+
+    y=x[0]+v
+
+    xnext = cd.vertcat([Tindoor_next, Twall_next])
+
+    f = cd.Function("f", [x, P, T], [xnext, y])
+
+    return f
+
+def main():
+    x_state, y = simulate()
+    x_est = naive_est()
+
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+    fig, (ax1_left, ax2_left) = plt.subplots(2, 1, figsize=(10, 8),sharex=True)
+    ax1_right = ax1_left.twinx()
+
+    ax1_left.plot(time_series / 3600 / 24, x_state[0, :-1], color="tab:red", linestyle="-", label= "Indoor")
+    ax1_left.plot(time_series / 3600 / 24, x_state[1, :-1], color="tab:orange", linestyle="--", label= "Wall")
+    ax1_left.plot(time_series / 3600 / 24, y[:-1], color = "cyan", linestyle="-.")
+
+    ax1_left.set_ylabel("Temperature [°C]")
+    ax1_left.set_xlabel("Time [dd]")
+
+    ax1_left.grid(True, linestyle="--", alpha=0.6)
+
+    ax2_right = ax2_left.twinx()
+    ax2_left.plot(time_series / 3600 / 24, x_state[1,:-1], color="tab:blue", label="Real-wall")
+    ax2_left.plot(time_series / 3600 / 24, x_state[0,:-1], color="tab:red", label="Real-indoor")
+    ax2_left.plot(time_series / 3600 / 24, x_est[1,:-1], color="tab:green", label="Estimated-wall")
+    ax2_right.plot(time_series / 3600 / 24, x_state[1, :-1]-x_est[1, :-1], color="tab:orange")
+    ax2_right.axhline(y=1, color="orange", linestyle="--", alpha=0.6)
+    ax2_left.axvline(x=60.7/24, color="black", linestyle="--", label="tau slow", alpha=0.6)
+    ax2_left.axvline(x=1/24, color="black", linestyle="--", label="tau fast", alpha=0.6)
+
+    ax2_left.set_ylabel("Indoor air temperature [°C]")
+    ax2_right.set_ylabel("Error [°C]")
+    ax2_left.set_xlabel("Time[dd]")
+    ax2_left.set_xlim(0, 168 / 24)
+    ax2_left.grid(True, linestyle="--", alpha=0.6)
+
+    for left, right in [(ax1_left, ax1_right), (ax2_left, ax2_right)]:
+        right.legend(*left.get_legend_handles_labels(), loc="lower left", bbox_to_anchor=(0, 1.02), ncol=1, frameon=True, facecolor="white", edgecolor="black", framealpha=1)
+    plt.tight_layout()
+    plt.show()
+
+    A, B, C = check_alg()
+    L = np.array([[0, 0.5, 0.9],[0, 0.05, 0.1]], dtype=np.float64)
+    my_dict = {}
+    for i in range(len(L[0])):
+        l = L[:, i]
+        l1, l2 = l
+        my_dict[(l1, l2)] = luenberger(Power, Text_arr, A, B, C, y, l)
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+    t_days = time_series / 3600 / 24
+
+    # riferimento: stato vero
+    ax1.plot(t_days, x_state[1,:-1], "k", lw=2, label="Tw vero")
+
+    for i in range(L.shape[1]):
+        l1, l2 = L[:, i]
+        x_obs = my_dict[(l1, l2)]
+        label = f"l1={l1:.2f}, l2={l2:.2f}"
+
+        ax1.plot(t_days, x_obs[1,:-1], label=label)           # Tw stimata
+        ax2.plot(t_days, x_state[0,:-1] - x_obs[0, :-1], label=label)  # errore Ti
+
+    ax1.set_ylabel("Tw [°C]")
+    ax1.legend(fontsize=8)
+    ax2.axhline(0, color="k", lw=0.8)
+    ax2.set_ylabel("errore Ti (vero − stimato) [°C]")
+    ax2.set_xlabel("tempo [giorni]")
+    ax1.grid(True, linestyle="--", alpha=0.6)
+    ax2.grid(True, linestyle="--", alpha=0.6)
+    plt.tight_layout()
+    plt.show()
+
+if __name__=="__main__":
+    main()
