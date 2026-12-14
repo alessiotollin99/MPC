@@ -85,14 +85,41 @@ def check_alg():
 
 def luenberger(P:Sequence, To: Sequence, A: np.ndarray, B:np.ndarray, C: np.ndarray, y: np.ndarray, L:np.ndarray, n=n_steps):
 
-    x_obs = np.zeros((2, n_steps+1), dtype=np.float64)
+    x_obs = np.zeros((2, n+1), dtype=np.float64)
     x0 = np.array([18.0, 10.0])
     x_obs[:,0] = x0
-    for t in range(n_steps):
+    for t in range(n):
         u = np.array([P[t], To[t]])
         x_obs[:, t+1] = A @ x_obs[:,t] + B @ u + L * (y[t]-C @ x_obs[:, t])
 
     return x_obs
+
+def kalman(A:np.ndarray, B:np.ndarray, C:np.ndarray, y:np.ndarray, Q:np.ndarray, R:np.ndarray, P0:np.ndarray, n=n_steps, **inputs):
+    # size input
+    Ploc = inputs["P"]
+    Toloc = inputs["To"]
+    x0 = np.array([18, 10], dtype=np.float64)
+    x_est = np.zeros((2, n+1), dtype=np.float64)
+    x_est[:, 0] = x0
+    Plist =  [P0]
+    Klist = []
+    I = np.eye(2)
+
+    for t in range(n):
+        u = np.array([Ploc[t], Toloc[t]])
+        # predict
+        P_predict = A @ Plist[t] @ A.T + Q
+        x_pred = A @ x_est[:, t] + B @ u
+
+        #update
+        S = C @ P_predict @ C.T + R
+        K = P_predict @ C.T / S
+        x_est[:, t+1] = x_pred + K * (y[t+1] - C @ x_pred)
+        
+        Plist.append((I - np.outer(K, C)) @ P_predict)
+        Klist.append(K)
+
+    return x_est, Plist, Klist
 
 def to_next_step_casadi(rng: np.random.Generator | None = None):
     x = cd.SX.sym("x", 2)
@@ -180,6 +207,44 @@ def main():
     ax2.set_xlabel("tempo [giorni]")
     ax1.grid(True, linestyle="--", alpha=0.6)
     ax2.grid(True, linestyle="--", alpha=0.6)
+    plt.tight_layout()
+    plt.show()
+
+    # kalman
+    Q = np.diag([sigmaw1**2, sigmaw2**2])
+    R = sigmav**2
+    P0 = np.diag([1.0, 6.0**2])
+    x_kf, Plist, Klist = kalman(A, B, C, y, Q, R, P0, P=Power, To=Text_arr)
+    P_arr = np.array(Plist) # (n+1, 2, 2)
+    K_arr = np.array(Klist) # (n, 2)
+    sigma = np.sqrt(np.stack([P_arr[:, 0, 0], P_arr[:, 1, 1]])) # (2, n+1)
+
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10, 10), sharex=True)
+
+    ax1.plot(t_days, x_state[0,:-1], color="tab:red", label="Ti vero")
+    ax1.plot(t_days, x_kf[0,:-1], color="tab:red", linestyle="--", label="Ti stimata")
+    ax1.plot(t_days, x_state[1,:-1], color="tab:blue", label="Tw vero")
+    ax1.plot(t_days, x_kf[1,:-1], color="tab:blue", linestyle="--", label="Tw stimata")
+    ax1.set_ylabel("Temperatura [°C]")
+    ax1.legend(fontsize=8)
+
+    # errore vero con banda ±2σ da P
+    for i, (name, color) in enumerate([("Ti", "tab:red"), ("Tw", "tab:blue")]):
+        ax2.plot(t_days, x_state[i,:-1] - x_kf[i,:-1], color=color, label=f"errore {name}")
+        ax2.fill_between(t_days, -2*sigma[i,:-1], 2*sigma[i,:-1], color=color, alpha=0.2, label=f"±2σ {name}")
+    ax2.axhline(0, color="k", lw=0.8)
+    ax2.set_ylabel("errore (vero − stimato) [°C]")
+    ax2.set_ylim(-1, 1)
+    ax2.legend(fontsize=8)
+
+    ax3.plot(t_days, K_arr[:, 0], color="tab:red", label="K Ti")
+    ax3.plot(t_days, K_arr[:, 1], color="tab:blue", label="K Tw")
+    ax3.set_ylabel("guadagno K [-]")
+    ax3.set_xlabel("tempo [giorni]")
+    ax3.legend(fontsize=8)
+
+    for ax in (ax1, ax2, ax3):
+        ax.grid(True, linestyle="--", alpha=0.6)
     plt.tight_layout()
     plt.show()
 
