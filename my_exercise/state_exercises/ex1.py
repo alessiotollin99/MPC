@@ -103,6 +103,7 @@ def kalman(A:np.ndarray, B:np.ndarray, C:np.ndarray, y:np.ndarray, Q:np.ndarray,
     x_est[:, 0] = x0
     Plist =  [P0]
     Klist = []
+    innovation = []
     I = np.eye(2)
 
     for t in range(n):
@@ -114,12 +115,13 @@ def kalman(A:np.ndarray, B:np.ndarray, C:np.ndarray, y:np.ndarray, Q:np.ndarray,
         #update
         S = C @ P_predict @ C.T + R
         K = P_predict @ C.T / S
-        x_est[:, t+1] = x_pred + K * (y[t+1] - C @ x_pred)
+        innovation.append(y[t+1] - C @ x_pred)
+        x_est[:, t+1] = x_pred + K * innovation[t]
         
         Plist.append((I - np.outer(K, C)) @ P_predict)
         Klist.append(K)
 
-    return x_est, Plist, Klist
+    return x_est, Plist, Klist, innovation
 
 def to_next_step_casadi(rng: np.random.Generator | None = None):
     x = cd.SX.sym("x", 2)
@@ -213,10 +215,14 @@ def main():
     # kalman
     Q = np.diag([sigmaw1**2, sigmaw2**2])
     R = sigmav**2
-    P0 = np.diag([1.0, 6.0**2])
-    x_kf, Plist, Klist = kalman(A, B, C, y, Q, R, P0, P=Power, To=Text_arr)
+    P0 = np.diag([1., 6.**2])
+    x_kf, Plist, Klist, innovation = kalman(A, B, C, y, Q, R, P0, P=Power, To=Text_arr)
     P_arr = np.array(Plist) # (n+1, 2, 2)
     K_arr = np.array(Klist) # (n, 2)
+    innovation_arr = np.array(innovation)
+
+    print(f"Innovation mean: {np.mean(innovation_arr): .2f}")
+    
     sigma = np.sqrt(np.stack([P_arr[:, 0, 0], P_arr[:, 1, 1]])) # (2, n+1)
 
     fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10, 10), sharex=True)
@@ -247,6 +253,13 @@ def main():
         ax.grid(True, linestyle="--", alpha=0.6)
     plt.tight_layout()
     plt.show()
+
+    # frazione di passi con errore dentro ±2σ, escluso il primo giorno
+    day = round(24*3600/dt)
+    err = x_state[:, day:] - x_kf[:, day:]
+    inside = np.abs(err) <= 2*sigma[:, day:]
+    for i, name in enumerate(["Ti", "Tw"]):
+        print(f"{name}: dentro ±2σ = {100*inside[i].mean():.1f} %")
 
 if __name__=="__main__":
     main()
