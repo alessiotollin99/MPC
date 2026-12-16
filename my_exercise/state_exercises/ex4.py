@@ -29,7 +29,7 @@ unknown = np.zeros(len(time_series), dtype=np.float64)
 mask2 = (time_cal >= 10) & (time_cal < 16)
 unknown[mask2] = 800 # W
 
-def to_next_step_numpy(xk: Sequence, P: float, Text: float, rng: np.random.Generator | None = None, unk:Bool = None, i:int|None = None):
+def to_next_step_numpy(xk: Sequence, P: float, Text: float, rng: np.random.Generator | None = None, unk:bool = None, i:int|None = None):
     w1, w2 = 0, 0
     if rng is not None:
         w1, w2 = rng.normal(0, [sigmaw1, sigmaw2])
@@ -43,7 +43,7 @@ def to_next_step_numpy(xk: Sequence, P: float, Text: float, rng: np.random.Gener
 
     return Tindoor_next, Twall_next
 
-def simulate(unk: Bool = None):
+def simulate(unk: bool = None):
     rng = np.random.default_rng(42)
 
     x0 = np.array([18.0, 16.0])
@@ -51,7 +51,6 @@ def simulate(unk: Bool = None):
     x_state[:, 0] = x0
     y = np.zeros(n_steps+1, dtype= np.float64)
     y[0] = x_state[0, 0] + rng.normal(0, sigmav)
-
 
     for i in range(n_steps):
         x_old = x_state[:, i]
@@ -73,13 +72,17 @@ def naive_est():
 
     return x_est
 
-def check_alg():
-    A = np.array([[1-dt/Ci*(Hio+Hiw), dt/Ci*Hiw],[dt/Cw*Hiw, 1-dt/Cw*(Hiw+Hwo)]])
-    B = np.array([[dt/Ci, dt/Ci*Hio],[0, dt/Cw*Hwo]])
-    C = np.array([1, 0])
+def check_alg(A = None, B = None, C = None):
+    if (A is None) and (B is None) and (C is None):
+        A = np.array([[1-dt/Ci*(Hio+Hiw), dt/Ci*Hiw],[dt/Cw*Hiw, 1-dt/Cw*(Hiw+Hwo)]])
+        B = np.array([[dt/Ci, dt/Ci*Hio],[0, dt/Cw*Hwo]])
+        C = np.array([1, 0])
 
-    O = np.vstack([C, C@A])
-    rk = np.linalg.matrix_rank(O)
+    if len(A[0]) == 2:
+        O = np.vstack([C, C@A])
+    elif len(A[0]) == 3:
+        O = np.vstack([C, C@A, C@(A@A)])
+    rk = np.linalg.matrix_rank(O) 
 
     eigval, eigvec = np.linalg.eig(A)
     eigval = np.real_if_close(eigval)
@@ -91,6 +94,16 @@ def check_alg():
     print(f"O is observable: rk= {rk:.0f}")
 
     return A, B, C
+
+def new_matrix(A, B, C):
+    B_aug = np.vstack([B, [0,0]])
+    C_aug = np.hstack([C, 0])
+    A_aug = np.zeros((3,3), dtype = np.float64)
+    A_aug[:2,:2] = A
+    A_aug[2,:] = np.array([0,0,1])
+    A_aug[:2, 2] = np.array([dt/Ci, 0])
+
+    return A_aug, B_aug, C_aug
 
 def luenberger(P:Sequence, To: Sequence, A: np.ndarray, B:np.ndarray, C: np.ndarray, y: np.ndarray, L:np.ndarray, n=n_steps):
 
@@ -105,18 +118,22 @@ def luenberger(P:Sequence, To: Sequence, A: np.ndarray, B:np.ndarray, C: np.ndar
 
 def kalman(A:np.ndarray, B:np.ndarray, C:np.ndarray, y:np.ndarray, Q:np.ndarray, R:np.ndarray, P0:np.ndarray, n=n_steps, **inputs):
     # size input
+    dim = len(A[0])
     Ploc = inputs["P"]
     Toloc = inputs["To"]
-    x0 = np.array([18, 10], dtype=np.float64)
-    x_est = np.zeros((2, n+1), dtype=np.float64)
+    x0_start = [18,10]
+    x0 = np.zeros(dim, dtype=np.float64)
+    x0[:len(x0_start)] = x0_start
+    I = np.eye(dim)
+    
+    x_est = np.zeros((dim, n+1), dtype=np.float64)
     x_est[:, 0] = x0
     Plist =  [P0]
     Klist = []
     innovation = []
-    I = np.eye(2)
-
+    u = np.zeros(2, dtype=np.float64)
     for t in range(n):
-        u = np.array([Ploc[t], Toloc[t]])
+        u[:2] = [Ploc[t], Toloc[t]]
         # predict
         P_predict = A @ Plist[t] @ A.T + Q
         x_pred = A @ x_est[:, t] + B @ u
@@ -269,6 +286,72 @@ def main():
     inside = np.abs(err) <= 2*sigma[:, day:]
     for i, name in enumerate(["Ti", "Tw"]):
         print(f"{name}: dentro ±2σ = {100*inside[i].mean():.1f} %")
+
+    #task 4
+    sigmaw3 = 8 # W
+    A_aug, B_aug, C_aug = new_matrix(A,B,C)
+    Q_aug = np.diag([sigmaw1**2, sigmaw2**2, sigmaw3**2])
+
+    _,_,_ = check_alg(A_aug, B_aug, C_aug)
+    P0_aug = np.diag([1., 6.**2, 1000.**2]) # d0 = 0 ± 1000 W: nessuna idea del carico
+    x_kf_aug, Plist_aug, Klist_aug, innovation_aug = kalman(A_aug, B_aug, C_aug, y, Q_aug, R, P0_aug, P=Power, To=Text_arr)
+    P_aug_arr = np.array(Plist_aug) # (n+1, 3, 3)
+    sigma_aug = np.sqrt(np.stack([P_aug_arr[:, i, i] for i in range(3)])) # (3, n+1)
+
+    print(f"Innovation mean (aug): {np.mean(innovation_aug): .3f}")
+    err_aug = x_state[:, day:] - x_kf_aug[:2, day:]
+    inside_aug = np.abs(err_aug) <= 2*sigma_aug[:2, day:]
+    for i, name in enumerate(["Ti", "Tw"]):
+        print(f"{name} (aug): dentro ±2σ = {100*inside_aug[i].mean():.1f} %")
+
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10, 10), sharex=True)
+
+    # errore con e senza d, banda ±2σ del filtro aumentato
+    for i, (name, color) in enumerate([("Ti", "tab:red"), ("Tw", "tab:blue")]):
+        ax1.plot(t_days, x_state[i,:-1] - x_kf[i,:-1], color=color, alpha=0.4, label=f"errore {name} (2 stati)")
+        ax1.plot(t_days, x_state[i,:-1] - x_kf_aug[i,:-1], color=color, label=f"errore {name} (3 stati)")
+        ax1.fill_between(t_days, -2*sigma_aug[i,:-1], 2*sigma_aug[i,:-1], color=color, alpha=0.15)
+    ax1.axhline(0, color="k", lw=0.8)
+    ax1.set_ylabel("errore (vero − stimato) [°C]")
+    ax1.set_ylim(-1, 1)
+    ax1.legend(fontsize=8)
+
+    # d stimato contro il carico vero
+    ax2.plot(t_days, unknown, color="k", label="carico vero")
+    ax2.plot(t_days, x_kf_aug[2,:-1], color="tab:green", label="d stimato")
+    ax2.fill_between(t_days, x_kf_aug[2,:-1]-2*sigma_aug[2,:-1], x_kf_aug[2,:-1]+2*sigma_aug[2,:-1], color="tab:green", alpha=0.2, label="±2σ d")
+    ax2.set_ylabel("d [W]")
+    ax2.set_ylim(-500, 1500)
+    ax2.legend(fontsize=8)
+
+    # innovazioni con e senza d
+    ax3.plot(t_days, innovation_arr, color="tab:gray", alpha=0.5, label="2 stati")
+    ax3.plot(t_days, np.array(innovation_aug), color="tab:green", alpha=0.7, label="3 stati")
+    ax3.axhline(0, color="k", lw=0.8)
+    ax3.set_ylabel("innovazione [°C]")
+    ax3.set_xlabel("tempo [giorni]")
+    ax3.legend(fontsize=8)
+
+    for ax in (ax1, ax2, ax3):
+        ax.grid(True, linestyle="--", alpha=0.6)
+    plt.tight_layout()
+    plt.show()
+
+    # sigma_w3: velocità contro rumore di d stimato
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.plot(t_days, unknown, color="k", label="carico vero")
+    for s3 in [0.8, 8, 80]:
+        Q_s3 = np.diag([sigmaw1**2, sigmaw2**2, s3**2])
+        x_s3, _, _, _ = kalman(A_aug, B_aug, C_aug, y, Q_s3, R, P0_aug, P=Power, To=Text_arr)
+        ax.plot(t_days, x_s3[2,:-1], label=f"σ_w3 = {s3} W")
+    ax.set_ylabel("d stimato [W]")
+    ax.set_xlabel("tempo [giorni]")
+    ax.set_ylim(-500, 1500)
+    ax.legend(fontsize=8)
+    ax.grid(True, linestyle="--", alpha=0.6)
+    plt.tight_layout()
+    plt.show()
+
 
 if __name__=="__main__":
     main()
